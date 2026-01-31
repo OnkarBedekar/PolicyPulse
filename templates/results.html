@@ -1,0 +1,362 @@
+{% extends "base.html" %}
+{% block title %}Results – PolicyPulse{% endblock %}
+{% block content %}
+<div class="results-layout">
+  <div class="results-left">
+    <div class="card">
+      <div class="results-header">
+        <h2 style="margin:0;">Analysis results</h2>
+        <span id="badge" class="badge processing">Loading...</span>
+      </div>
+      <p id="doc-title" class="doc-title">Document: <span id="title-text">...</span></p>
+      <p id="sources-summary" class="hint" style="display:none; margin-top:0.25rem;"></p>
+      <div id="progress-container" style="display:none;">
+        <p style="margin-bottom:0.5rem; font-weight:600;">What's happening:</p>
+        <ul class="progress-steps" id="progress-steps">
+          <li id="step-1">Parsing document (Firecrawl / Reducto)</li>
+          <li id="step-2">Extracting requirements (LLM)</li>
+          <li id="step-3">Scoring industries (LLM)</li>
+          <li id="step-4">Generating action plans (LLM)</li>
+        </ul>
+        <p class="hint">This usually takes 2–4 minutes. Page refreshes automatically.</p>
+      </div>
+      <div id="results-container"></div>
+      <div id="tables-section" class="results-tables" style="display:none;">
+        <h3>Key tables from this regulation</h3>
+        <p class="hint">Extracted by Reducto from the PDF (structure preserved).</p>
+        <div id="tables-container"></div>
+      </div>
+      <div id="download-row" class="results-download" style="display:none;">
+        <a href="/api/download/{{ document_id }}?format=json" class="btn btn-download">Download full report (JSON)</a>
+      </div>
+    </div>
+  </div>
+  <aside class="results-right">
+    <div id="rag-section" class="card rag-card" style="display:none;">
+      <h3 class="rag-title">Ask a question</h3>
+      <p class="rag-hint">Get answers from the regulation using RAG.</p>
+      <div id="rag-demo-questions" class="rag-quick-questions">
+        <button type="button" class="btn btn-demo-q" data-q="What are the key deadlines?">Key deadlines?</button>
+        <button type="button" class="btn btn-demo-q" data-q="What penalties or sanctions are specified?">Penalties?</button>
+        <button type="button" class="btn btn-demo-q" data-q="Who is in scope? Who must comply?">Who is in scope?</button>
+        <button type="button" class="btn btn-demo-q" data-q="What are the main compliance requirements?">Main requirements?</button>
+        <button type="button" class="btn btn-demo-q" data-q="What exemptions or exclusions apply?">Exemptions?</button>
+      </div>
+      <div class="rag-input-row">
+        <input type="text" id="rag-question" placeholder="Or type your own question..." />
+        <button type="button" id="rag-ask-btn" class="btn btn-primary">Ask</button>
+      </div>
+      <div id="rag-status" class="rag-status" style="display:none;"></div>
+      <div id="rag-answer" class="rag-answer" style="display:none;"></div>
+      <div id="rag-sources" class="rag-sources" style="display:none;">
+        <strong>Sources</strong>
+        <ul id="rag-sources-list"></ul>
+      </div>
+    </div>
+  </aside>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+(function() {
+  var documentId = "{{ document_id }}";
+  var badgeEl = document.getElementById('badge');
+  var titleEl = document.getElementById('title-text');
+  var container = document.getElementById('results-container');
+  var progressContainer = document.getElementById('progress-container');
+  var downloadRow = document.getElementById('download-row');
+  var ragSection = document.getElementById('rag-section');
+  var ragQuestion = document.getElementById('rag-question');
+  var ragAskBtn = document.getElementById('rag-ask-btn');
+  var ragStatus = document.getElementById('rag-status');
+  var ragAnswer = document.getElementById('rag-answer');
+  var ragSources = document.getElementById('rag-sources');
+  var ragSourcesList = document.getElementById('rag-sources-list');
+
+  function impactBadge(score) {
+    if (score >= 80) return 'critical';
+    if (score >= 60) return 'high';
+    if (score >= 35) return 'medium';
+    return 'low';
+  }
+
+  function setSteps(activeIndex) {
+    progressContainer.style.display = 'block';
+    for (var i = 1; i <= 4; i++) {
+      var el = document.getElementById('step-' + i);
+      el.classList.remove('done', 'active');
+      if (i < activeIndex) el.classList.add('done');
+      else if (i === activeIndex) el.classList.add('active');
+    }
+  }
+
+  function poll() {
+    fetch('/api/results/' + documentId)
+      .then(function(r) {
+        return r.json().then(function(data) {
+          if (!r.ok) {
+            if (r.status === 404) {
+              badgeEl.textContent = 'not found';
+              badgeEl.className = 'badge failed';
+              container.innerHTML = '<p class="error">Document not found. It may have been deleted or the ID is invalid.</p>';
+              progressContainer.style.display = 'none';
+              downloadRow.style.display = 'none';
+              if (ragSection) ragSection.style.display = 'none';
+              return { _stop: true };
+            }
+            throw new Error(data.error || r.statusText || 'Request failed (' + r.status + ')');
+          }
+          if (data.error) {
+            throw new Error(data.error);
+          }
+          return data;
+        });
+      })
+      .then(function(data) {
+        if (data && data._stop) return;
+        var status = data.status || (data.document && data.document.status) || 'unknown';
+        titleEl.textContent = (data.document && data.document.title) || documentId;
+        badgeEl.textContent = status;
+        badgeEl.className = 'badge ' + (status === 'complete' ? 'complete' : status === 'failed' ? 'failed' : 'processing');
+
+        if (status === 'processing' || status === 'loading') {
+          var step = data.progress_step || 2;
+          setSteps(step);
+          container.innerHTML = '';
+          downloadRow.style.display = 'none';
+          if (ragSection) ragSection.style.display = 'none';
+          setTimeout(poll, 2500);
+          return;
+        }
+        if (status === 'failed') {
+          progressContainer.style.display = 'none';
+          var errMsg = (data.document && data.document.error_message) ? String(data.document.error_message).replace(/</g, '&lt;').replace(/>/g, '&gt;') : '';
+          container.innerHTML = '<p class="error">Analysis failed.' + (errMsg ? ' ' + errMsg : ' Check the server console or try again.') + '</p>';
+          downloadRow.style.display = 'none';
+          if (ragSection) ragSection.style.display = 'none';
+          return;
+        }
+
+        var list = data.top_5_industries || [];
+        if (list.length === 0) {
+          if (status === 'complete') {
+            progressContainer.style.display = 'none';
+            container.innerHTML = '<p class="hint">Analysis complete, but no industries were identified. Try a different document.</p>';
+            downloadRow.style.display = 'none';
+            if (ragSection) ragSection.style.display = 'block';
+            return;
+          }
+          setSteps(data.progress_step || 3);
+          container.innerHTML = '<p>Processing... Refreshing in a few seconds.</p>';
+          setTimeout(poll, 2500);
+          return;
+        }
+
+        progressContainer.style.display = 'none';
+        downloadRow.style.display = 'block';
+        if (ragSection) ragSection.style.display = 'block';
+        var sourcesSummary = document.getElementById('sources-summary');
+        if (sourcesSummary) {
+          var src = data.sources;
+          if (src && src.pdfs_parsed != null) {
+            var parts = ['Website: ' + (src.website_chars || 0) + ' chars'];
+            if (src.pdfs_parsed > 0) parts.push(src.pdfs_parsed + ' PDF(s) parsed');
+            if (src.tables_from_pdfs > 0) parts.push(src.tables_from_pdfs + ' table(s) from PDFs');
+            sourcesSummary.textContent = 'Data sources: ' + parts.join(', ');
+            sourcesSummary.style.display = 'block';
+          } else {
+            sourcesSummary.style.display = 'none';
+          }
+        }
+        var html = '<ul class="industry-list">';
+        list.forEach(function(item, i) {
+          var industry = item.industry_name || item.industry || 'Industry';
+          var score = item.impact_score != null ? Number(item.impact_score) : 0;
+          var badge = impactBadge(score);
+          var summary = (item.action_plan && item.action_plan.executive_summary) ? item.action_plan.executive_summary : '';
+          if (summary.length > 200) summary = summary.slice(0, 200) + '…';
+          var reportUrl = '/report/' + documentId + '/' + encodeURIComponent(industry);
+          html += '<li class="industry-item">';
+          html += '<div class="rank">#' + (i + 1) + ' of top 5</div>';
+          html += '<div class="name">' + industry + '</div>';
+          html += '<div class="impact-row"><span class="impact-score">' + score.toFixed(1) + '/100</span> <span class="impact-badge ' + badge + '">' + badge.toUpperCase() + '</span></div>';
+          if (summary) html += '<p class="summary">' + summary + '</p>';
+          html += '<a href="' + reportUrl + '" class="link">View detailed report →</a>';
+          html += '</li>';
+        });
+        html += '</ul>';
+        container.innerHTML = html;
+        var tablesSection = document.getElementById('tables-section');
+        var tablesContainer = document.getElementById('tables-container');
+        if (tablesSection && tablesContainer) {
+          var tables = data.tables || [];
+          if (tables.length > 0) {
+            tablesSection.style.display = 'block';
+            function escapeHtml(s) {
+              return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+            }
+            function markdownTableToHtml(md) {
+              var lines = md.trim().split('\n').filter(function(l) { return l.trim(); });
+              if (lines.length < 2) return '';
+              var rows = [];
+              for (var i = 0; i < lines.length; i++) {
+                var cells = lines[i].split('|').map(function(c) { return c.trim(); }).filter(function(c, idx, arr) { return (idx > 0 || arr[0] !== '') && (idx < arr.length - 1 || arr[arr.length - 1] !== ''); });
+                if (cells.length === 0) continue;
+                if (i === 1 && cells.every(function(c) { return /^[-:]+$/.test(c); })) continue;
+                rows.push(cells);
+              }
+              if (rows.length === 0) return '';
+              var out = '<table class="regulation-table"><thead><tr>';
+              rows[0].forEach(function(c) { out += '<th>' + escapeHtml(c) + '</th>'; });
+              out += '</tr></thead><tbody>';
+              for (var r = 1; r < rows.length; r++) {
+                out += '<tr>';
+                rows[r].forEach(function(c) { out += '<td>' + escapeHtml(c) + '</td>'; });
+                out += '</tr>';
+              }
+              out += '</tbody></table>';
+              return out;
+            }
+            tablesContainer.innerHTML = tables.map(function(t, i) {
+              var content = (t.content || '').trim();
+              var pageLabel = t.page != null ? ' <span class="hint">(page ' + t.page + ')</span>' : '';
+              var tableHtml = '';
+              if (content.toLowerCase().indexOf('<table') === 0) {
+                tableHtml = '<div class="regulation-table-wrap" style="overflow-x:auto; margin-bottom:1rem;">' + content + '</div>';
+              } else {
+                var converted = markdownTableToHtml(content);
+                tableHtml = converted ? '<div class="regulation-table-wrap" style="overflow-x:auto; margin-bottom:1rem;">' + converted + '</div>' : '<pre style="white-space:pre-wrap; background:#f5f5f5; padding:0.75rem; border-radius:4px; margin:0;">' + escapeHtml(content) + '</pre>';
+              }
+              return '<div class="regulation-table-block" style="margin-bottom:1.5rem;"><strong>Table ' + (i + 1) + '</strong>' + pageLabel + tableHtml + '</div>';
+            }).join('');
+          } else {
+            tablesSection.style.display = 'none';
+          }
+        }
+        function showSources(sources) {
+          if (sources && sources.length > 0) {
+            ragSources.style.display = 'block';
+            ragSourcesList.innerHTML = sources.map(function(s, i) {
+              var snippet = (s.text || '').slice(0, 200);
+              if ((s.text || '').length > 200) snippet += '…';
+              return '<li style="margin-bottom:0.25rem;">Source ' + (i + 1) + ': ' + snippet + '</li>';
+            }).join('');
+          } else {
+            ragSources.style.display = 'none';
+          }
+        }
+        function runAsk(questionText) {
+          var q = (questionText || (ragQuestion && ragQuestion.value) || '').trim();
+          if (!q) return;
+          if (ragQuestion) ragQuestion.value = q;
+          ragStatus.style.display = 'block';
+          ragStatus.textContent = 'Preparing search…';
+          ragAnswer.style.display = 'block';
+          ragAnswer.textContent = '';
+          ragAnswer.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+          ragSources.style.display = 'none';
+          fetch('/api/ask/stream', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ document_id: documentId, question: q })
+          })
+            .then(function(r) {
+              if (!r.ok) {
+                return r.text().then(function(text) {
+                  var errMsg;
+                  try {
+                    var d = JSON.parse(text);
+                    errMsg = d.error || r.statusText;
+                  } catch (_) {
+                    errMsg = r.status === 500 ? 'Server error. Check the terminal for details.' : (r.statusText || 'Request failed');
+                  }
+                  throw new Error(errMsg);
+                });
+              }
+              var ct = r.headers.get('content-type') || '';
+              if (ct.indexOf('text/event-stream') !== -1) {
+                ragStatus.textContent = 'Answering…';
+                return { stream: true, reader: r.body.getReader() };
+              }
+              return r.text().then(function(text) {
+                try { return { stream: false, data: JSON.parse(text) }; } catch (_) { throw new Error('Invalid response'); }
+              });
+            })
+            .then(function(payload) {
+              if (payload.stream && payload.reader) {
+                var reader = payload.reader;
+                var decoder = new TextDecoder();
+                var buffer = '';
+                function read() {
+                  return reader.read().then(function(result) {
+                    if (result.done) {
+                      ragStatus.style.display = 'none';
+                      return;
+                    }
+                    buffer += decoder.decode(result.value, { stream: true });
+                    var lines = buffer.split('\n');
+                    buffer = lines.pop() || '';
+                    for (var i = 0; i < lines.length; i++) {
+                      var line = lines[i].trim();
+                      if (line.indexOf('data: ') === 0) {
+                        try {
+                          var data = JSON.parse(line.slice(6));
+                          if (data.type === 'content' && data.text) {
+                            ragAnswer.textContent += data.text;
+                            ragAnswer.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                          } else if (data.type === 'done' && data.sources) {
+                            ragStatus.style.display = 'none';
+                            showSources(data.sources);
+                          } else if (data.type === 'error') {
+                            ragStatus.style.display = 'none';
+                            ragAnswer.textContent = 'Error: ' + (data.error || 'Unknown');
+                          } else if (data.type === 'done' && data.answer) {
+                            ragAnswer.textContent = data.answer;
+                            showSources(data.sources || []);
+                            ragStatus.style.display = 'none';
+                          }
+                        } catch (e) {}
+                      }
+                    }
+                    return read();
+                  });
+                }
+                return read();
+              }
+              ragStatus.style.display = 'none';
+              var d = payload.data;
+              if (d.error) {
+                ragAnswer.textContent = 'Error: ' + d.error;
+                return;
+              }
+              ragAnswer.textContent = d.answer || '';
+              showSources(d.sources || []);
+            })
+            .catch(function(err) {
+              ragStatus.style.display = 'none';
+              ragAnswer.style.display = 'block';
+              ragAnswer.textContent = 'Error: ' + (err.message || 'Request failed');
+            });
+        }
+        if (ragAskBtn && ragQuestion) {
+          ragAskBtn.onclick = function() { runAsk(); };
+        }
+        var demoBtns = document.querySelectorAll('#rag-demo-questions .btn-demo-q');
+        for (var i = 0; i < demoBtns.length; i++) {
+          demoBtns[i].onclick = function() {
+            var q = this.getAttribute('data-q') || '';
+            runAsk(q);
+          };
+        }
+      })
+      .catch(function(err) {
+        badgeEl.textContent = 'error';
+        badgeEl.className = 'badge failed';
+        container.innerHTML = '<p class="error">' + err.message + '</p>';
+        progressContainer.style.display = 'none';
+      });
+  }
+  poll();
+})();
+</script>
+{% endblock %}

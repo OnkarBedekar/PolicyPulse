@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>{% block title %}PolicyPulse{% endblock %}</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+  <header class="header">
+    <h1><a href="/">PolicyPulse</a></h1>
+    <p class="tagline">Regulatory impact analyzer</p>
+    <nav style="margin-top:0.5rem;">
+      <a href="/" style="color:rgba(255,255,255,0.9); margin-right:1rem;">Analyze</a>
+      <a href="/compare" style="color:rgba(255,255,255,0.9);">Compare</a>
+    </nav>
+  </header>
+  <main class="main">
+    {% block content %}{% endblock %}
+  </main>
+  <footer class="footer">
+    <p>Real data • Working systems • Thoughtful tradeoffs</p>
+  </footer>
+  <script src="{{ url_for('static', filename='script.js') }}"></script>
+  {% block scripts %}{% endblock %}
+</body>
+</html>

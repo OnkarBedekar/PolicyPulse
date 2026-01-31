@@ -1,0 +1,212 @@
+{% extends "base.html" %}
+{% block title %}Compare regulations – PolicyPulse{% endblock %}
+{% block content %}
+<div class="card">
+  <h2>Compare two regulations</h2>
+  <p>Select two analyzed regulations by name. See top industries side-by-side and ask which applies more to your industry.</p>
+  <div style="display:grid; grid-template-columns: 1fr 1fr; gap:1rem; margin-bottom:1rem;">
+    <div class="input-group">
+      <label for="compare-id1">Regulation 1</label>
+      <select id="compare-id1" style="width:100%; padding:0.5rem; border:1px solid #ccc; border-radius:6px;">
+        <option value="">— Select regulation —</option>
+      </select>
+    </div>
+    <div class="input-group">
+      <label for="compare-id2">Regulation 2</label>
+      <select id="compare-id2" style="width:100%; padding:0.5rem; border:1px solid #ccc; border-radius:6px;">
+        <option value="">— Select regulation —</option>
+      </select>
+    </div>
+  </div>
+  <button type="button" id="compare-load-btn" class="btn btn-primary">Load & compare</button>
+  <div id="compare-status" class="status" style="margin-top:0.75rem;"></div>
+  <div id="compare-results" style="display:none; margin-top:1.5rem;">
+    <div style="display:grid; grid-template-columns: 1fr 1fr; gap:1.5rem;">
+      <div>
+        <h3 id="compare-title1" style="margin:0 0 0.5rem 0; font-size:1.1rem;"></h3>
+        <ul id="compare-list1" class="industry-list"></ul>
+      </div>
+      <div>
+        <h3 id="compare-title2" style="margin:0 0 0.5rem 0; font-size:1.1rem;"></h3>
+        <ul id="compare-list2" class="industry-list"></ul>
+      </div>
+    </div>
+    <div id="compare-ask-section" style="margin-top:1.5rem; padding-top:1rem; border-top:1px solid #e0e0e0;">
+      <h3 style="margin:0 0 0.5rem 0;">Ask: which applies more to my industry?</h3>
+      <p class="hint" style="margin-bottom:0.5rem;">Same question answered from each regulation (RAG).</p>
+      <div style="display:flex; gap:0.5rem; margin-bottom:0.75rem;">
+        <input type="text" id="compare-question" placeholder="e.g. Which applies more to Financial Services?" style="flex:1; padding:0.5rem; border:1px solid #ccc; border-radius:4px;" />
+        <button type="button" id="compare-ask-btn" class="btn">Ask both</button>
+      </div>
+      <div id="compare-ask-status" style="display:none; margin-bottom:0.5rem; font-style:italic;"></div>
+      <div style="display:grid; grid-template-columns: 1fr 1fr; gap:1rem;">
+        <div id="compare-answer1" style="display:none; padding:0.75rem; background:#f5f5f5; border-radius:4px; white-space:pre-wrap;"></div>
+        <div id="compare-answer2" style="display:none; padding:0.75rem; background:#f5f5f5; border-radius:4px; white-space:pre-wrap;"></div>
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+(function() {
+  var id1El = document.getElementById('compare-id1');
+  var id2El = document.getElementById('compare-id2');
+  var loadBtn = document.getElementById('compare-load-btn');
+  var statusEl = document.getElementById('compare-status');
+  var resultsEl = document.getElementById('compare-results');
+  var title1El = document.getElementById('compare-title1');
+  var title2El = document.getElementById('compare-title2');
+  var list1El = document.getElementById('compare-list1');
+  var list2El = document.getElementById('compare-list2');
+  var questionEl = document.getElementById('compare-question');
+  var askBtn = document.getElementById('compare-ask-btn');
+  var askStatusEl = document.getElementById('compare-ask-status');
+  var answer1El = document.getElementById('compare-answer1');
+  var answer2El = document.getElementById('compare-answer2');
+
+  function impactBadge(score) {
+    if (score >= 80) return 'critical';
+    if (score >= 60) return 'high';
+    if (score >= 35) return 'medium';
+    return 'low';
+  }
+
+  function renderList(listEl, items, docId) {
+    if (!items || items.length === 0) {
+      listEl.innerHTML = '<li class="hint">No industries</li>';
+      return;
+    }
+    var html = '';
+    items.forEach(function(item, i) {
+      var industry = item.industry_name || item.industry || 'Industry';
+      var score = item.impact_score != null ? Number(item.impact_score) : 0;
+      var badge = impactBadge(score);
+      var reportUrl = '/report/' + docId + '/' + encodeURIComponent(industry);
+      html += '<li class="industry-item">';
+      html += '<div class="rank">#' + (i + 1) + ' of 5</div>';
+      html += '<div class="name">' + industry + '</div>';
+      html += '<div class="impact-row"><span class="impact-score">' + score.toFixed(1) + '/100</span> <span class="impact-badge ' + badge + '">' + badge.toUpperCase() + '</span></div>';
+      html += '<a href="' + reportUrl + '" class="link">View report →</a>';
+      html += '</li>';
+    });
+    listEl.innerHTML = html;
+  }
+
+  var currentId1 = '';
+  var currentId2 = '';
+
+  function escapeHtml(s) {
+    if (!s) return '';
+    return String(s)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+  function populateDropdowns(docs) {
+    var opt = '<option value="">— Select regulation —</option>';
+    docs.forEach(function(d) {
+      var title = (d.title || d.id || '').substring(0, 80);
+      if (d.title && d.title.length > 80) title += '…';
+      opt += '<option value="' + escapeHtml(d.id || '') + '">' + escapeHtml(title || d.id) + '</option>';
+    });
+    id1El.innerHTML = opt;
+    id2El.innerHTML = opt;
+  }
+
+  fetch('/api/documents')
+    .then(function(r) { return r.json(); })
+    .then(function(data) {
+      var docs = data.documents || [];
+      if (docs.length === 0) {
+        statusEl.textContent = 'No analyzed regulations yet. Analyze some on the main page first.';
+        statusEl.className = 'status hint';
+      }
+      populateDropdowns(docs);
+    })
+    .catch(function() {
+      populateDropdowns([]);
+    });
+
+  loadBtn.onclick = function() {
+    var id1 = (id1El.value || '').trim();
+    var id2 = (id2El.value || '').trim();
+    if (!id1 || !id2) {
+      statusEl.textContent = 'Select both regulations.';
+      statusEl.className = 'status error';
+      return;
+    }
+    loadBtn.disabled = true;
+    statusEl.textContent = 'Loading…';
+    statusEl.className = 'status';
+    resultsEl.style.display = 'none';
+    fetch('/api/compare?id1=' + encodeURIComponent(id1) + '&id2=' + encodeURIComponent(id2))
+      .then(function(r) { return r.json(); })
+      .then(function(data) {
+        loadBtn.disabled = false;
+        if (data.error) {
+          statusEl.textContent = 'Error: ' + data.error;
+          statusEl.className = 'status error';
+          return;
+        }
+        statusEl.textContent = '';
+        currentId1 = data.doc1.id;
+        currentId2 = data.doc2.id;
+        title1El.textContent = data.doc1.title || 'Document 1';
+        title2El.textContent = data.doc2.title || 'Document 2';
+        renderList(list1El, data.doc1.top_5_industries, currentId1);
+        renderList(list2El, data.doc2.top_5_industries, currentId2);
+        resultsEl.style.display = 'block';
+        answer1El.style.display = 'none';
+        answer2El.style.display = 'none';
+      })
+      .catch(function(err) {
+        loadBtn.disabled = false;
+        statusEl.textContent = 'Error: ' + err.message;
+        statusEl.className = 'status error';
+      });
+  };
+
+  askBtn.onclick = function() {
+    var q = (questionEl.value || '').trim();
+    if (!q || !currentId1 || !currentId2) {
+      askStatusEl.style.display = 'block';
+      askStatusEl.textContent = 'Load two documents first and enter a question.';
+      return;
+    }
+    askStatusEl.style.display = 'block';
+    askStatusEl.textContent = 'Asking both…';
+    answer1El.style.display = 'block';
+    answer2El.style.display = 'block';
+    answer1El.textContent = '';
+    answer2El.textContent = '';
+    fetch('/api/ask/compare', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        document_id_1: currentId1,
+        document_id_2: currentId2,
+        question: q
+      })
+    })
+      .then(function(r) { return r.json(); })
+      .then(function(data) {
+        askStatusEl.style.display = 'none';
+        if (data.error) {
+          answer1El.textContent = 'Error: ' + data.error;
+          answer2El.textContent = '';
+          return;
+        }
+        answer1El.textContent = data.answer1 || '';
+        answer2El.textContent = data.answer2 || '';
+      })
+      .catch(function(err) {
+        askStatusEl.style.display = 'none';
+        answer1El.textContent = 'Error: ' + err.message;
+        answer2El.textContent = '';
+      });
+  };
+})();
+</script>
+{% endblock %}

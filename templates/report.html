@@ -1,0 +1,66 @@
+{% extends "base.html" %}
+{% block title %}Report: {{ industry }} – PolicyPulse{% endblock %}
+{% block content %}
+<div class="card">
+  <p class="report-back"><a href="/results/{{ document_id }}">← Back to results</a></p>
+  <h2>Detailed report: {{ industry }}</h2>
+  <div id="report-content">Loading...</div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+(function() {
+  var docId = "{{ document_id }}";
+  var industry = {{ industry | tojson }};
+  var el = document.getElementById('report-content');
+
+  fetch('/api/report/' + docId + '/' + encodeURIComponent(industry))
+    .then(function(r) { return r.json(); })
+    .then(function(data) {
+      if (data.error) {
+        el.innerHTML = '<p class="error">' + data.error + '</p>';
+        return;
+      }
+      var html = '';
+      if (data.executive_summary) {
+        html += '<div class="report-section"><h3>Executive summary</h3><p>' + data.executive_summary + '</p></div>';
+      }
+      if (data.affected_functions && (Array.isArray(data.affected_functions) ? data.affected_functions.length : Object.keys(data.affected_functions || {}).length)) {
+        var arr = Array.isArray(data.affected_functions) ? data.affected_functions : Object.values(data.affected_functions);
+        html += '<div class="report-section"><h3>Affected functions</h3><ul>' + arr.map(function(f) { return '<li>' + (typeof f === 'string' ? f : JSON.stringify(f)) + '</li>'; }).join('') + '</ul></div>';
+      }
+      if (data.actions_by_role && Object.keys(data.actions_by_role).length) {
+        html += '<div class="report-section"><h3>Actions by role</h3>';
+        for (var role in data.actions_by_role) {
+          var actions = data.actions_by_role[role];
+          var list = Array.isArray(actions) ? actions : [actions];
+          html += '<div class="role-block"><strong>' + role + '</strong><ul>' + list.map(function(a) { return '<li>' + (typeof a === 'string' ? a : JSON.stringify(a)) + '</li>'; }).join('') + '</ul></div>';
+        }
+        html += '</div>';
+      }
+      if (data.timeline && Object.keys(data.timeline).length) {
+        html += '<div class="report-section"><h3>Timeline</h3><ul>';
+        for (var k in data.timeline) {
+          var v = data.timeline[k];
+          var items = Array.isArray(v) ? v : [v];
+          html += '<li><strong>' + k.replace(/_/g, ' ') + '</strong>: ' + items.join('; ') + '</li>';
+        }
+        html += '</ul></div>';
+      }
+      if (data.budget_total) {
+        html += '<div class="report-section"><h3>Budget</h3><p>' + data.budget_total + '</p></div>';
+      }
+      if (data.compliance_checklist && data.compliance_checklist.length) {
+        html += '<div class="report-section"><h3>Compliance checklist</h3><ul>' + data.compliance_checklist.map(function(c) {
+          return '<li>' + (c.action || c) + (c.deadline ? ' <span style="color:#6b7280;">– ' + c.deadline + '</span>' : '') + '</li>';
+        }).join('') + '</ul></div>';
+      }
+      if (!html) html = '<pre>' + JSON.stringify(data, null, 2) + '</pre>';
+      el.innerHTML = html;
+    })
+    .catch(function(err) {
+      el.innerHTML = '<p class="error">' + err.message + '</p>';
+    });
+})();
+</script>
+{% endblock %}

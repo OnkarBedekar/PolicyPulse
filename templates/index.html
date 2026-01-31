@@ -1,0 +1,108 @@
+{% extends "base.html" %}
+{% block title %}PolicyPulse – Analyze regulation impact{% endblock %}
+{% block content %}
+<div class="card">
+  <h2>Analyze a regulation</h2>
+  <p>Choose one option below. We'll identify the top 5 affected industries and generate detailed action plans.</p>
+
+  <div class="tabs" role="tablist">
+    <button type="button" class="tab-btn active" data-panel="url" role="tab" aria-selected="true">Paste URL</button>
+    <button type="button" class="tab-btn" data-panel="pdf" role="tab" aria-selected="false">Upload PDF</button>
+  </div>
+
+  <form id="analyze-form" class="form" enctype="multipart/form-data">
+    <div id="panel-url" class="panel active" role="tabpanel">
+      <div class="input-group">
+        <label for="url">Regulation page URL</label>
+        <input type="url" id="url" name="url" placeholder="https://www.sec.gov/... or https://www.fca.org.uk/...">
+        <p class="hint">We'll scrape the page and extract text for analysis.</p>
+      </div>
+    </div>
+    <div id="panel-pdf" class="panel" role="tabpanel">
+      <div class="input-group">
+        <label for="file">PDF file</label>
+        <input type="file" id="file" name="file" accept=".pdf">
+        <p class="hint">Upload a regulation PDF (e.g. EU AI Act summary). Max 50 MB. Requires Reducto API key in .env. Until then, use <strong>Paste URL</strong>.</p>
+      </div>
+    </div>
+    <button type="submit" class="btn btn-primary" id="submit-btn">Analyze</button>
+  </form>
+  <div id="status" class="status" aria-live="polite"></div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+(function() {
+  var tabs = document.querySelectorAll('.tab-btn');
+  var panels = document.querySelectorAll('.panel');
+  var urlInput = document.getElementById('url');
+  var fileInput = document.getElementById('file');
+
+  tabs.forEach(function(btn) {
+    btn.addEventListener('click', function() {
+      var panelId = 'panel-' + this.getAttribute('data-panel');
+      tabs.forEach(function(t) { t.classList.remove('active'); t.setAttribute('aria-selected', 'false'); });
+      panels.forEach(function(p) { p.classList.remove('active'); });
+      this.classList.add('active');
+      this.setAttribute('aria-selected', 'true');
+      document.getElementById(panelId).classList.add('active');
+      urlInput.removeAttribute('required');
+      fileInput.removeAttribute('required');
+      if (panelId === 'panel-url') {
+        urlInput.setAttribute('required', 'required');
+        fileInput.value = '';
+      } else {
+        fileInput.setAttribute('required', 'required');
+        urlInput.value = '';
+      }
+    });
+  });
+  urlInput.setAttribute('required', 'required');
+
+  document.getElementById('analyze-form').addEventListener('submit', async function(e) {
+    e.preventDefault();
+    var statusEl = document.getElementById('status');
+    var btn = document.getElementById('submit-btn');
+    var url = urlInput.value && urlInput.value.trim();
+    var file = fileInput.files && fileInput.files[0];
+    if (!url && !file) {
+      statusEl.textContent = 'Please enter a URL or upload a PDF.';
+      statusEl.className = 'status error';
+      return;
+    }
+    btn.disabled = true;
+    statusEl.textContent = 'Submitting...';
+    statusEl.className = 'status';
+    var formData = new FormData(e.target);
+    if (!url) formData.delete('url');
+    if (!file) formData.delete('file');
+    try {
+      var controller = new AbortController();
+      var timeoutId = setTimeout(function() { controller.abort(); }, 5 * 60 * 1000);
+      var r = await fetch('/api/analyze', { method: 'POST', body: formData, signal: controller.signal });
+      clearTimeout(timeoutId);
+      var data;
+      var ct = r.headers.get('Content-Type') || '';
+      try {
+        data = ct.indexOf('application/json') !== -1 ? await r.json() : {};
+      } catch (_) {
+        data = {};
+      }
+      if (!r.ok) {
+        statusEl.textContent = 'Error: ' + (data.error || r.statusText || 'Request failed (' + r.status + ')');
+        statusEl.className = 'status error';
+        btn.disabled = false;
+        return;
+      }
+      statusEl.textContent = 'Analysis started. Redirecting...';
+      statusEl.className = 'status success';
+      window.location.href = '/results/' + data.document_id;
+    } catch (err) {
+      statusEl.textContent = err.name === 'AbortError' ? 'Request timed out (5 min). Try a simpler URL or smaller PDF.' : 'Error: ' + err.message;
+      statusEl.className = 'status error';
+      btn.disabled = false;
+    }
+  });
+})();
+</script>
+{% endblock %}

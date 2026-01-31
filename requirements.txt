@@ -1,0 +1,8 @@
+flask>=3.0.0
+firecrawl-py>=1.0.0
+reductoai>=0.1.0
+requests>=2.31.0
+pymongo>=4.0.0
+# voyageai optional - we use HTTP API (voyage_http) to avoid langchain/NumPy deps
+python-dotenv>=1.0.0
+pytest>=7.0.0
